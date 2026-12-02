@@ -1,9 +1,58 @@
 import * as schema from '@czqm/db/schema';
+import { createHash } from 'node:crypto';
 import { DB, Env } from '@czqm/common';
 import { defaultOnPreferences, type NotificationType } from '@czqm/common/notifications';
-import { eq } from 'drizzle-orm';
+import { and, asc, eq, gt, isNull, like, lte, notExists, sql } from 'drizzle-orm';
 import { SESClient, SendEmailCommand } from '@aws-sdk/client-ses';
 import { type } from 'arktype';
+import {
+  resolveTrainingSessionReminder,
+  trainingSessionReminderPrefix
+} from './trainingSessionReminders.js';
+
+const trainingReminderPattern = `${trainingSessionReminderPrefix}%`;
+const discordGlobalCooldownKey = 'worker.discord.globalDmCooldownUntil';
+const reminderClaimMs = 60_000;
+const reminderRetryDelayMs = 3 * 60 * 60 * 1000;
+
+const activeDiscordCooldown = (db: DB, now: Date) =>
+  db
+    .select({ key: schema.appSettings.key })
+    .from(schema.appSettings)
+    .where(
+      and(
+        eq(schema.appSettings.key, discordGlobalCooldownKey),
+        gt(schema.appSettings.value, now.toISOString())
+      )
+    );
+
+async function recordDiscordRateLimit(db: DB, response: Response, clock: () => Date) {
+  const details: { retry_after?: number; global?: boolean } | null = await response
+    .json()
+    .catch(() => null);
+  const retryAfterSeconds = Number(response.headers.get('retry-after') ?? details?.retry_after);
+  const retryDelayMs =
+    Number.isFinite(retryAfterSeconds) && retryAfterSeconds > 0
+      ? Math.ceil(retryAfterSeconds * 1000)
+      : 60_000;
+  // Notification timestamps have second precision; round up to avoid an early retry.
+  const retryAt = new Date(Math.ceil((clock().getTime() + retryDelayMs) / 1000) * 1000);
+  if (
+    response.headers.get('x-ratelimit-global') === 'true' ||
+    response.headers.get('x-ratelimit-scope') === 'global' ||
+    details?.global === true
+  ) {
+    const value = retryAt.toISOString();
+    await db
+      .insert(schema.appSettings)
+      .values({ key: discordGlobalCooldownKey, value })
+      .onConflictDoUpdate({
+        target: schema.appSettings.key,
+        set: { value: sql`max(${schema.appSettings.value}, ${value})` }
+      });
+  }
+  return retryAt;
+}
 
 interface NotificationQueueItem {
   id: string;
@@ -14,19 +63,11 @@ interface NotificationQueueItem {
   };
 }
 
-interface DiscordNotificationQueueItem extends NotificationQueueItem {
-  buttons?:
-    | {
-        type: number;
-        style: number;
-        label?: string;
-        custom_id?: string;
-        url?: string;
-        disabled?: boolean;
-      }[]
-    | null;
+interface DiscordNotificationQueueItem {
+  buttons?: schema.Notification['buttons'];
   userId: string;
   message: string;
+  nonce?: string;
 }
 
 interface EmailNotificationQueueItem extends NotificationQueueItem {
@@ -79,34 +120,44 @@ const sendEmail = async (notification: EmailNotificationQueueItem, env: Env) => 
   }
 };
 
-const sendDiscordMessage = async (env: Env, notification: DiscordNotificationQueueItem) => {
-  const dmRes = await fetch('https://discord.com/api/users/@me/channels', {
+const sendDiscordMessage = async (
+  env: Pick<Env, 'DISCORD_BOT_TOKEN'>,
+  notification: DiscordNotificationQueueItem
+) => {
+  const signal = AbortSignal.timeout(15_000);
+  const dmRes = await fetch('https://discord.com/api/v10/users/@me/channels', {
     method: 'POST',
+    signal,
     headers: {
       Authorization: `Bot ${env.DISCORD_BOT_TOKEN}`,
       'Content-Type': 'application/json'
     },
     body: JSON.stringify({
-      recipient_id: notification.user.integrations.find((i) => i.type === 0)!.integrationUserId
+      recipient_id: notification.userId
     })
   });
 
   if (!dmRes.ok) {
-    console.error('Failed to create DM channel:', await dmRes.text());
-    return false;
+    return dmRes;
   }
 
   const dmData: { id: string } = await dmRes.json();
   const channelId = dmData.id;
 
-  return await fetch(`https://discord.com/api/channels/${channelId}/messages`, {
+  return await fetch(`https://discord.com/api/v10/channels/${channelId}/messages`, {
     method: 'POST',
+    signal,
     headers: {
       Authorization: `Bot ${env.DISCORD_BOT_TOKEN}`,
       'Content-Type': 'application/json'
     },
     body: JSON.stringify({
       content: notification.message,
+      ...(notification.nonce && {
+        nonce: notification.nonce,
+        enforce_nonce: true,
+        allowed_mentions: { parse: [] }
+      }),
       components: notification.buttons?.length
         ? [
             {
@@ -119,11 +170,120 @@ const sendDiscordMessage = async (env: Env, notification: DiscordNotificationQue
   });
 };
 
+export const sendTrainingSessionReminders = async (
+  db: DB,
+  env: Pick<Env, 'DISCORD_BOT_TOKEN' | 'PUBLIC_VECTOR_URL'>,
+  clock = () => new Date()
+) => {
+  if (!env.PUBLIC_VECTOR_URL) return;
+
+  const dueAt = clock();
+  const reminders = await db
+    .select({ id: schema.notifications.id })
+    .from(schema.notifications)
+    .where(
+      and(
+        like(schema.notifications.id, trainingReminderPattern),
+        eq(schema.notifications.location, 'discord'),
+        isNull(schema.notifications.sent),
+        lte(schema.notifications.timestamp, dueAt),
+        notExists(activeDiscordCooldown(db, dueAt))
+      )
+    )
+    .orderBy(asc(schema.notifications.timestamp), asc(schema.notifications.id))
+    .limit(25);
+
+  for (const reminder of reminders) {
+    const pending = and(
+      eq(schema.notifications.id, reminder.id),
+      isNull(schema.notifications.sent)
+    );
+    try {
+      // Reserve the attempt beyond the request timeout, but retry ambiguous failures
+      // soon enough for Discord to deduplicate an accepted message by its nonce.
+      const now = clock();
+      const reservedUntil = new Date(now.getTime() + reminderClaimMs);
+      const [deferred] = await db
+        .update(schema.notifications)
+        .set({ timestamp: reservedUntil })
+        .where(
+          and(
+            pending,
+            lte(schema.notifications.timestamp, now),
+            notExists(activeDiscordCooldown(db, now))
+          )
+        )
+        .returning({ userId: schema.notifications.userId });
+      if (!deferred) continue;
+      const claimed = and(pending, eq(schema.notifications.timestamp, reservedUntil));
+
+      const session = await resolveTrainingSessionReminder(
+        db,
+        reminder.id,
+        env.PUBLIC_VECTOR_URL,
+        now
+      );
+      if (!session) {
+        await db.delete(schema.notifications).where(claimed);
+        continue;
+      }
+      if (session.userId !== deferred.userId) {
+        await db
+          .update(schema.notifications)
+          .set({ userId: session.userId, message: session.message })
+          .where(claimed);
+      }
+
+      const retryAt = (delay: number) =>
+        db
+          .update(schema.notifications)
+          .set({ timestamp: new Date(clock().getTime() + delay) })
+          .where(claimed);
+
+      const allowsReminder = session.preference === null || session.preference === 'true';
+      if (!allowsReminder || !session.discordId) {
+        if (allowsReminder) {
+          console.warn(`Training session reminder ${reminder.id} has no linked Discord recipient`);
+        }
+        await retryAt(reminderRetryDelayMs);
+        continue;
+      }
+
+      const nonce = createHash('sha256')
+        .update(`${reminder.id}:${session.discordId}`)
+        .digest('hex')
+        .slice(0, 25);
+      const response = await sendDiscordMessage(env, {
+        userId: session.discordId,
+        message: session.message,
+        nonce
+      });
+      if (response.ok) {
+        await db.update(schema.notifications).set({ sent: clock() }).where(claimed);
+        continue;
+      }
+
+      console.warn(`Discord rejected training session reminder ${reminder.id}: ${response.status}`);
+      if (response.status === 429) {
+        const timestamp = await recordDiscordRateLimit(db, response, clock);
+        await db.update(schema.notifications).set({ timestamp }).where(claimed);
+        break;
+      }
+      if (response.status < 500) await retryAt(reminderRetryDelayMs);
+    } catch (err) {
+      console.error(
+        `Failed to process training session reminder ${reminder.id}:`,
+        err instanceof Error ? err.name : 'Unknown error'
+      );
+    }
+  }
+};
+
 export const notificationsJob = async (db: DB, env: Env) => {
   console.log('running notifications job');
   // Fetch notifications that need to be sent
   const notifications = await db.query.notifications.findMany({
-    where: { sent: { isNull: true } },
+    where: { sent: { isNull: true }, id: { notLike: trainingReminderPattern } },
     with: {
       user: {
         with: {
@@ -137,7 +297,7 @@ export const notificationsJob = async (db: DB, env: Env) => {
 
   console.log(`Found ${notifications.length} notifications to process`);
 
-  const discordNotificationQueue = [];
+  const discordNotificationQueue: (DiscordNotificationQueueItem & { id: string })[] = [];
 
   const userAllowsNotification = (user: NotificationQueueItem['user'], notificationType: string) =>
     user.preferences.some((pref) => pref.key === notificationType && pref.value === 'true') ||
@@ -148,15 +308,15 @@ export const notificationsJob = async (db: DB, env: Env) => {
     const { user } = notification;
 
     if (notification.location === 'discord') {
-      if (!user.integrations?.length) continue;
+      const integration = user.integrations.find((item) => item.type === 0);
+      if (!integration) continue;
       if (!userAllowsNotification(user, notification.type)) continue;
 
       discordNotificationQueue.push({
         id: notification.id,
-        userId: user.integrations.find((i) => i.type === 0)!.integrationUserId,
+        userId: integration.integrationUserId,
         message: notification.message,
-        buttons: notification.buttons,
-        user
+        buttons: notification.buttons
       });
       continue;
     }
@@ -214,9 +374,24 @@ export const notificationsJob = async (db: DB, env: Env) => {
   }
 
   for await (const notification of discordNotificationQueue) {
-    const messageRes = await sendDiscordMessage(env, notification);
+    if ((await activeDiscordCooldown(db, new Date())).length > 0) break;
+    let messageRes: Response;
+    try {
+      messageRes = await sendDiscordMessage(env, notification);
+    } catch (err) {
+      console.error(
+        `Failed to send Discord notification ${notification.id}:`,
+        err instanceof Error ? err.name : 'Unknown error'
+      );
+      continue;
+    }
 
-    if (messageRes && !messageRes.ok) {
+    if (messageRes.status === 429) {
+      await recordDiscordRateLimit(db, messageRes, () => new Date());
+      console.warn('Discord rate limited notification delivery');
+      break;
+    }
+    if (!messageRes.ok) {
       console.error('Failed to send message:', await messageRes.text());
       continue;
     }

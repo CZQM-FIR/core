@@ -10,7 +10,7 @@ import 'dotenv/config';
 import cron from 'node-cron';
 import express from 'express';
 import { syncMoodle } from './syncMoodle.js';
-import { notificationsJob } from './notifications.js';
+import { notificationsJob, sendTrainingSessionReminders } from './notifications.js';
 import { fixWaitlistsJob } from './fixWaitlist.js';
 import { cleanupTrainingSessionAvailability } from './cleanupTrainingSessionAvailability.js';
 import { syncCourseTaskCompletions } from './syncCourseTaskCompletions.js';
@@ -18,6 +18,7 @@ import { Env } from '@czqm/common';
 import { executeJobs } from './jobs.js';
 import { manualTaskAlertsJob } from './manualTaskAlerts.js';
 import { createDiscordInteractionsHandler } from './discordInteractions.js';
+import { queueTrainingSessionReminders } from './trainingSessionReminders.js';
 
 const app = express();
 let lastRun: string | null = null;
@@ -89,6 +90,12 @@ async function main(): Promise<void> {
       res.send('OK');
     });
 
+    app.get('/dev/training-session-reminders', async (req, res) => {
+      await queueTrainingSessionReminders(db, env);
+      await sendTrainingSessionReminders(db, env);
+      res.send('OK');
+    });
+
     app.get('/dev/fixwaitlists', async (req, res) => {
       await fixWaitlistsJob(db);
 
@@ -121,6 +128,30 @@ async function main(): Promise<void> {
 
     console.log('Running in development mode, manual endpoints enabled');
   } else {
+    cron.schedule(
+      '0 */3 * * *',
+      async ({ date }) => {
+        try {
+          await queueTrainingSessionReminders(db, env, date);
+        } catch (err) {
+          console.error('Training session reminder check failed:', err);
+        }
+      },
+      { timezone: 'UTC', noOverlap: true }
+    );
+
+    cron.schedule(
+      '* * * * *',
+      async () => {
+        try {
+          await sendTrainingSessionReminders(db, env);
+        } catch (err) {
+          console.error('Training session reminder delivery failed:', err);
+        }
+      },
+      { noOverlap: true }
+    );
+
     cron.schedule('* * * * *', async () => {
       try {
         console.log('Running Online ATC Handler', new Date());
