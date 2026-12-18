@@ -67,8 +67,8 @@ importers:
         specifier: ^2.1.20
         version: 2.2.3
       dotenv:
-        specifier: ^16.5.0
-        version: 16.6.1
+        specifier: ^18.0.0
+        version: 18.0.10
     devDependencies:
       '@cloudflare/workers-types':
         specifier: ^5.0.0
@@ -185,8 +185,8 @@ importers:
         specifier: ^2.1.20
         version: 2.2.3
       dotenv:
-        specifier: ^16.5.0
-        version: 16.6.1
+        specifier: ^18.0.0
+        version: 18.0.10
     devDependencies:
       '@cloudflare/workers-types':
         specifier: ^5.0.0
@@ -300,8 +300,8 @@ importers:
         specifier: ^2.1.20
         version: 2.2.3
       dotenv:
-        specifier: ^16.4.5
-        version: 16.6.1
+        specifier: ^18.0.0
+        version: 18.0.10
       marked:
         specifier: ^15.0.12
         version: 15.0.12
@@ -412,8 +412,8 @@ importers:
         specifier: ^2.1.20
         version: 2.2.3
       dotenv:
-        specifier: ^16.5.0
-        version: 16.6.1
+        specifier: ^18.0.0
+        version: 18.0.10
       express:
         specifier: ^5.1.0
         version: 5.2.1
@@ -496,8 +496,8 @@ importers:
         version: 13.0.2
     devDependencies:
       dotenv:
-        specifier: ^16.5.0
-        version: 16.6.1
+        specifier: ^18.0.0
+        version: 18.0.10
       drizzle-kit:
         specifier: 1.0.0-beta.13-f728631
         version: 1.0.0-beta.13-f728631
@@ -2811,6 +2811,11 @@ packages:
   dotenv@17.4.2:
     resolution: {integrity: sha512-nI4U3TottKAcAD9LLud4Cb7b2QztQMUEfHbvhTH09bqXTxnSie8WnjPALV/WMCrJZ6UV/qHJ6L03OqO3LcdYZw==}
     engines: {node: '>=12'}
+
+  dotenv@18.0.10:
+    resolution: {integrity: sha512-89FAA1xchzK2mxVWdr5F/0rldwiueXs6zJM86rO66EzekR1iBdiXRthyG+m5GvkJaFH3C2LESzamTkgndmLT2A==}
+    engines: {node: '>=12'}
+    hasBin: true
 
   drizzle-kit@1.0.0-beta.13-f728631:
     resolution: {integrity: sha512-Yfjns5vbi3Y5LmQMWPPGjMh2mD20i1qwRHJrWnqD/O1EJgn4kfH0WuzMdXlqMRtocos+e6nJYm3ZJXeU1efHGQ==}
@@ -5970,7 +5975,7 @@ snapshots:
 
   '@types/mssql@9.1.11':
     dependencies:
-      '@types/node': 26.6.11
+      '@types/node': 22.20.4
       tarn: 3.1.2
       tedious: 20.4.3
     transitivePeerDependencies:
@@ -5987,6 +5992,7 @@ snapshots:
   '@types/node@26.6.11':
     dependencies:
       undici-types: 8.9.0
+    optional: true
 
   '@types/qs@6.15.1': {}
 
@@ -5994,7 +6000,7 @@ snapshots:
 
   '@types/readable-stream@4.0.25':
     dependencies:
-      '@types/node': 26.6.11
+      '@types/node': 22.20.4
 
   '@types/resolve@1.20.2': {}
 
@@ -6378,6 +6384,8 @@ snapshots:
   dotenv@16.6.1: {}
 
   dotenv@17.4.2: {}
+
+  dotenv@18.0.10: {}
 
   drizzle-kit@1.0.0-beta.13-f728631:
     dependencies:
@@ -7710,7 +7718,7 @@ snapshots:
       '@azure/identity': 4.14.1
       '@azure/keyvault-keys': 4.11.0
       '@js-joda/core': 5.7.0
-      '@types/node': 26.6.11
+      '@types/node': 22.20.4
       bl: 6.1.6
       iconv-lite: 0.6.3
       js-md4: 0.3.2
@@ -7724,7 +7732,7 @@ snapshots:
       '@azure/core-auth': 1.11.0
       '@azure/identity': 4.14.1
       '@azure/keyvault-keys': 4.11.0
-      '@types/node': 26.6.11
+      '@types/node': 22.20.4
       bl: 6.1.6
       iconv-lite: 0.7.3
       js-md4: 0.3.2
@@ -7791,7 +7799,8 @@ snapshots:
 
   undici-types@6.21.0: {}
 
-  undici-types@8.9.0: {}
+  undici-types@8.9.0:
+    optional: true
 
   undici@5.29.0:
     dependencies:
