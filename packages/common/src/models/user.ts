@@ -460,11 +460,14 @@ export class UserHours {
   }
 
   // GCAP 9.4(c)(ii): activity counts on positions requiring the controller's
-  // current rating or one rating below
+  // current rating or one rating below, plus APP solos for S2s
   private get activityPositionTypes() {
-    if (this.user.rating.id < 4) {
-      // S1 and S2
+    if (this.user.rating.id < 3) {
+      // S1
       return ["DEL", "GND", "TWR"];
+    } else if (this.user.rating.id === 3) {
+      // S2, can only be on APP with a solo endorsement
+      return ["DEL", "GND", "TWR", "APP"];
     } else if (this.user.rating.id === 4) {
       // S3
       return ["TWR", "APP"];
