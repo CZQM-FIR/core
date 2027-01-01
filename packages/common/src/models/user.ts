@@ -283,9 +283,11 @@ export class UserHours {
   }
 
   get total() {
-    return this.localSessions.reduce(
-      (total, session) => total + session.duration,
-      0,
+    return (
+      this.localSessions.reduce(
+        (total, session) => total + session.duration,
+        0,
+      ) / 3600
     );
   }
 
@@ -402,7 +404,7 @@ export class UserHours {
     const lastMonth = currentMonth === 0 ? 11 : currentMonth - 1;
     const lastYear = currentMonth === 0 ? currentYear - 1 : currentYear;
     return (
-      this.sessions.reduce((total, session) => {
+      this.localSessions.reduce((total, session) => {
         const sessionDate = new Date(session.logonTime);
         const sessionMonth = sessionDate.getMonth();
         const sessionYear = sessionDate.getFullYear();
@@ -457,47 +459,35 @@ export class UserHours {
     );
   }
 
+  // GCAP 9.4(c)(ii): activity counts on positions requiring the controller's
+  // current rating or one rating below, plus solo time
+  private sumActivityHours(sessions: SessionWithPosition[]) {
+    // S3 can only be on CTR with a solo endorsement
+    const positionTypes =
+      this.user.rating.id === 4 ? ["TWR", "APP", "CTR"] : ["APP", "CTR"];
+    return (
+      sessions
+        .filter((s) =>
+          positionTypes.includes(s.position.callsign.split("_").pop() ?? ""),
+        )
+        .reduce((total, session) => total + session.duration, 0) / 3600
+    );
+  }
+
   get thisActivityHours() {
     if (this.user.rating.id < 4) {
-      // All quater hours for S1 and S2
+      // All quarter hours for S1 and S2
       return this.thisQuarter;
-    } else {
-      // Only radar hours for S3 and above
-      return (
-        this.thisQuarterSessions
-          .filter((s) => {
-            const position = s.position;
-            return !(
-              position.callsign.includes("DEL") ||
-              position.callsign.includes("GND") ||
-              position.callsign.includes("TWR")
-            );
-          })
-          .reduce((total, session) => total + session.duration, 0) / 3600
-      );
     }
+    return this.sumActivityHours(this.thisQuarterSessions);
   }
 
   get lastActivityHours() {
     if (this.user.rating.id < 4) {
-      // All quater hours for S1 and S2
+      // All quarter hours for S1 and S2
       return this.lastQuarter;
-    } else {
-      // Only radar hours for S3 and above
-      return (
-        this.lastQuarterSessions
-
-          .filter((s) => {
-            const position = s.position;
-            return !(
-              position.callsign.includes("DEL") ||
-              position.callsign.includes("GND") ||
-              position.callsign.includes("TWR")
-            );
-          })
-          .reduce((total, session) => total + session.duration, 0) / 3600
-      );
     }
+    return this.sumActivityHours(this.lastQuarterSessions);
   }
 
   get meetingActivityRequirement() {
@@ -537,7 +527,7 @@ export class UserHours {
       } else {
         if (
           3 <= this.thisActivityHours &&
-          this.thisActivityHours > this.thisQuarterExternal
+          this.thisQuarter >= this.thisQuarterExternal
         ) {
           return true;
         } else {
@@ -605,7 +595,7 @@ export class UserHours {
       } else {
         if (
           3 <= this.lastActivityHours &&
-          this.lastActivityHours > this.thisQuarterExternal
+          this.lastQuarter >= this.lastQuarterExternal
         ) {
           return true;
         } else {
