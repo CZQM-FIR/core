@@ -460,25 +460,11 @@ export class UserHours {
   }
 
   // GCAP 9.4(c)(ii): activity counts on positions requiring the controller's
-  // current rating or one rating below, plus APP solos for S2s
-  private get activityPositionTypes() {
-    if (this.user.rating.id < 3) {
-      // S1
-      return ["DEL", "GND", "TWR"];
-    } else if (this.user.rating.id === 3) {
-      // S2, can only be on APP with a solo endorsement
-      return ["DEL", "GND", "TWR", "APP"];
-    } else if (this.user.rating.id === 4) {
-      // S3
-      return ["TWR", "APP"];
-    } else {
-      // C1 and above
-      return ["APP", "CTR"];
-    }
-  }
-
+  // current rating or one rating below, plus solo time
   private sumActivityHours(sessions: SessionWithPosition[]) {
-    const positionTypes = this.activityPositionTypes;
+    // S3 can only be on CTR with a solo endorsement
+    const positionTypes =
+      this.user.rating.id === 4 ? ["TWR", "APP", "CTR"] : ["APP", "CTR"];
     return (
       sessions
         .filter((s) =>
@@ -489,10 +475,18 @@ export class UserHours {
   }
 
   get thisActivityHours() {
+    if (this.user.rating.id < 4) {
+      // All quarter hours for S1 and S2
+      return this.thisQuarter;
+    }
     return this.sumActivityHours(this.thisQuarterSessions);
   }
 
   get lastActivityHours() {
+    if (this.user.rating.id < 4) {
+      // All quarter hours for S1 and S2
+      return this.lastQuarter;
+    }
     return this.sumActivityHours(this.lastQuarterSessions);
   }
 
